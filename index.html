@@ -398,6 +398,25 @@
     </div>
   </div>
 
+<!-- Modal Konfirmasi Sarana Tidak Ditemukan -->
+<div class="modal fade" id="konfirmasiSaranaModal" tabindex="-1" aria-labelledby="konfirmasiSaranaModalLabel" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="konfirmasiSaranaModalLabel"><i class="fas fa-exclamation-triangle text-warning me-2"></i>Sarana Tidak Ditemukan</h5>
+      </div>
+      <div class="modal-body">
+        <p id="konfirmasiSaranaText" class="mb-0"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" id="btnKembaliSarana">Kembali</button>
+        <button type="button" class="btn btn-outline-secondary" id="btnKeRenlak">Ke Renlak</button>
+        <button type="button" class="btn btn-primary" id="btnLanjutkanGenerate">Lanjutkan</button>
+      </div>
+    </div>
+  </div>
+</div>
+
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0-alpha1/dist/js/bootstrap.bundle.min.js"></script>
   <script>
     // ===== TIMESTAMP =====
@@ -1093,6 +1112,52 @@
     tambahBarisPetugas();
     tambahBtn.addEventListener('click', function() { tambahBarisPetugas(); });
 
+    function normalizeSarana(str) {
+      return str.trim().replace(/\s+/g, ' ');
+    }
+
+    function tampilkanKonfirmasiSarana(pesan) {
+      return new Promise((resolve) => {
+        const modalEl = document.getElementById('konfirmasiSaranaModal');
+        document.getElementById('konfirmasiSaranaText').innerText = pesan;
+        const modalInstance = bootstrap.Modal.getOrCreateInstance(modalEl);
+
+        const btnLanjutkan = document.getElementById('btnLanjutkanGenerate');
+        const btnKeRenlak = document.getElementById('btnKeRenlak');
+        const btnKembali = document.getElementById('btnKembaliSarana');
+
+        function bersihkanListener() {
+          btnLanjutkan.removeEventListener('click', onLanjutkan);
+          btnKeRenlak.removeEventListener('click', onKeRenlak);
+          btnKembali.removeEventListener('click', onKembali);
+        }
+
+        function onLanjutkan() {
+          bersihkanListener();
+          modalInstance.hide();
+          resolve('lanjutkan');
+        }
+
+        function onKeRenlak() {
+          bersihkanListener();
+          modalInstance.hide();
+          resolve('renlak');
+        }
+
+        function onKembali() {
+          bersihkanListener();
+          modalInstance.hide();
+          resolve('kembali');
+        }
+
+        btnLanjutkan.addEventListener('click', onLanjutkan);
+        btnKeRenlak.addEventListener('click', onKeRenlak);
+        btnKembali.addEventListener('click', onKembali);
+
+        modalInstance.show();
+      });
+    }
+
     async function submitForm(e) {
       e.preventDefault();
       updateTimestamp();
@@ -1128,6 +1193,62 @@
       resultArea.classList.remove('d-none');
 
       try {
+      // Periksa keberadaan sarana di Renlak sebelum membuat nomor.
+      // Jika sarana tidak ditemukan, pengguna dapat memilih Kembali,
+      // Ke Renlak, atau tetap melanjutkan proses generate.
+      const sarana = normalizeSarana(eJudulBA.value);
+      let tabelTarget = '';
+      let refreshFunction = null;
+      let existingData = null;
+      let findError = null;
+
+      if (sarana && eJenisData !== 'lain') {
+        if (eJenisData === 'SK') {
+          tabelTarget = TABLE_SK;
+          refreshFunction = loadRenlakData;
+        } else if (eJenisData === 'OBA') {
+          tabelTarget = TABLE_OBA;
+          refreshFunction = loadRenlakObaData;
+        }
+
+        if (tabelTarget) {
+          const cekHasil = await supabaseClient
+            .from(tabelTarget)
+            .select('no, sarana')
+            .ilike('sarana', sarana)
+            .maybeSingle();
+
+          existingData = cekHasil.data;
+          findError = cekHasil.error;
+
+          // Tampilkan pilihan hanya jika query berhasil tetapi sarana tidak ditemukan.
+          if (!findError && !existingData) {
+            const pilihan = await tampilkanKonfirmasiSarana(
+              `Sarana "${sarana}" tidak ada di renlak. Pastikan nama sarana sama. Buka Renlak dan klik 2x nama sarana. Jika memang tidak terdaftar di Renlak, apakah mau tetap mengenerate nomor?`
+            );
+
+            if (pilihan === 'renlak') {
+              btn.disabled = false;
+              btn.innerHTML = '<i class="fas fa-save me-2"></i>Generate & Simpan Nomor';
+              resultArea.classList.add('d-none');
+              if (eJenisData === 'SK') {
+                showPage('renlak');
+              } else if (eJenisData === 'OBA') {
+                showPage('renlakOba');
+              }
+              return;
+            } else if (pilihan === 'kembali') {
+              btn.disabled = false;
+              btn.innerHTML = '<i class="fas fa-save me-2"></i>Generate & Simpan Nomor';
+              resultArea.classList.add('d-none');
+              eJudulBA.focus();
+              return;
+            }
+            // pilihan === 'lanjutkan': proses generate diteruskan.
+          }
+        }
+      }
+
         // Generate nomor inspeksi
         const now = new Date();
         const tahun = now.getFullYear().toString().slice(-2);
@@ -1174,64 +1295,44 @@
           throw insertError;
         }
 
-        // Update renlak (SK/OBA) – sama seperti sebelumnya
-        const sarana = eJudulBA.value.trim();
+        // Update Renlak SK/OBA menggunakan hasil pemeriksaan sebelum generate.
         const todayDate = new Date().toISOString().split('T')[0];
 
-        if (sarana && eJenisData !== 'lain') {
-          let tabelTarget = '';
-          let refreshFunction = null;
-
-          if (eJenisData === 'SK') {
-            tabelTarget = TABLE_SK;
-            refreshFunction = loadRenlakData;
-          } else if (eJenisData === 'OBA') {
-            tabelTarget = TABLE_OBA;
-            refreshFunction = loadRenlakObaData;
-          }
-
-          if (tabelTarget) {
-            const { data: existingData, error: findError } = await supabaseClient
+        if (sarana && eJenisData !== 'lain' && tabelTarget) {
+          if (findError) {
+            const info = document.createElement('p');
+            info.className = 'text-danger small mt-2 supabase-info';
+            info.innerHTML = `<i class="fas fa-exclamation-triangle me-1"></i> Gagal cek data di ${tabelTarget}: ${findError.message}. Nomor tetap tersimpan, tetapi Renlak tidak diperbarui.`;
+            resultArea.appendChild(info);
+          } else if (existingData) {
+            const { data: updatedRows, error: updateError } = await supabaseClient
               .from(tabelTarget)
-              .select('no, sarana')
-              .eq('sarana', sarana)
-              .maybeSingle();
+              .update({ tgl_realisasi_pelaksanaan: todayDate, petugas: petugasGabung })
+              .eq('no', existingData.no)
+              .select();
 
-            if (findError) {
+            if (updateError) {
               const info = document.createElement('p');
               info.className = 'text-danger small mt-2 supabase-info';
-              info.innerHTML = `<i class="fas fa-exclamation-triangle me-1"></i> Gagal cek data di ${tabelTarget}: ${findError.message}`;
+              info.innerHTML = `<i class="fas fa-exclamation-triangle me-1"></i> Gagal update ${tabelTarget}: ${updateError.message}`;
               resultArea.appendChild(info);
-            } else if (existingData) {
-              const { data: updatedRows, error: updateError } = await supabaseClient
-                .from(tabelTarget)
-                .update({ tgl_realisasi_pelaksanaan: todayDate, petugas: petugasGabung })
-                .eq('no', existingData.no)
-                .select();
-
-              if (updateError) {
-                const info = document.createElement('p');
-                info.className = 'text-danger small mt-2 supabase-info';
-                info.innerHTML = `<i class="fas fa-exclamation-triangle me-1"></i> Gagal update ${tabelTarget}: ${updateError.message}`;
-                resultArea.appendChild(info);
-              } else if (!updatedRows || updatedRows.length === 0) {
-                const info = document.createElement('p');
-                info.className = 'text-warning small mt-2 supabase-info';
-                info.innerHTML = `<i class="fas fa-exclamation-triangle me-1"></i> ${tabelTarget}: 0 baris ter-update (periksa RLS).`;
-                resultArea.appendChild(info);
-              } else {
-                const info = document.createElement('p');
-                info.className = 'text-success small mt-2 supabase-info';
-                info.innerHTML = `<i class="fas fa-check-circle me-1"></i> ${tabelTarget}: "${sarana}" diperbarui (${todayDate}).`;
-                resultArea.appendChild(info);
-                if (refreshFunction) refreshFunction();
-              }
+            } else if (!updatedRows || updatedRows.length === 0) {
+              const info = document.createElement('p');
+              info.className = 'text-warning small mt-2 supabase-info';
+              info.innerHTML = `<i class="fas fa-exclamation-triangle me-1"></i> ${tabelTarget}: 0 baris ter-update (periksa RLS).`;
+              resultArea.appendChild(info);
             } else {
               const info = document.createElement('p');
-              info.className = 'text-muted small mt-2 supabase-info';
-              info.innerHTML = `<i class="fas fa-info-circle me-1"></i> ${tabelTarget}: "${sarana}" tidak ditemukan.`;
+              info.className = 'text-success small mt-2 supabase-info';
+              info.innerHTML = `<i class="fas fa-check-circle me-1"></i> ${tabelTarget}: "${sarana}" diperbarui (${todayDate}).`;
               resultArea.appendChild(info);
+              if (refreshFunction) refreshFunction();
             }
+          } else {
+            const info = document.createElement('p');
+            info.className = 'text-muted small mt-2 supabase-info';
+            info.innerHTML = `<i class="fas fa-info-circle me-1"></i> ${tabelTarget}: "${sarana}" tidak ditemukan. Nomor tetap dibuat sesuai pilihan Anda.`;
+            resultArea.appendChild(info);
           }
         } else if (eJenisData === 'lain') {
           const info = document.createElement('p');
@@ -1239,7 +1340,6 @@
           info.innerHTML = `<i class="fas fa-info-circle me-1"></i> Data disimpan ke Supabase (tidak update renlak).`;
           resultArea.appendChild(info);
         }
-
         resultArea.className = 'result-box bg-success bg-opacity-10 text-success';
         resultStatus.innerText = '✓ Data Tersimpan!';
         resultDetail.innerText = nomorInspeksi;
